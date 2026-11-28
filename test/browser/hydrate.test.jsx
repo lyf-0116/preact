@@ -5,7 +5,6 @@ import {
 	teardown,
 	sortAttributes,
 	serializeHtml,
-	spyOnElementAttributes,
 	createEvent
 } from '../_util/helpers';
 import { ul, li, div } from '../_util/dom';
@@ -15,7 +14,6 @@ import { vi } from 'vitest';
 describe('hydrate()', () => {
 	/** @type {HTMLElement} */
 	let scratch;
-	let attributesSpy;
 
 	const List = ({ children }) => <ul>{children}</ul>;
 	const ListItem = ({ children, onClick = null }) => (
@@ -54,7 +52,6 @@ describe('hydrate()', () => {
 	beforeEach(() => {
 		rerender = setupRerender();
 		scratch = setupScratch();
-		attributesSpy = spyOnElementAttributes();
 		clearLog();
 	});
 
@@ -246,7 +243,7 @@ describe('hydrate()', () => {
 		expect(getLog()).to.deep.equal(['<li>4.remove()']);
 	});
 
-	it('should not update attributes on existing DOM', () => {
+	it('should correct mismatched attributes on existing DOM after hydration', () => {
 		scratch.innerHTML =
 			'<div><span before-hydrate="test" same-value="foo" different-value="a">Test</span></div>';
 		let vnode = (
@@ -260,14 +257,117 @@ describe('hydrate()', () => {
 		clearLog();
 		hydrate(vnode, scratch);
 
-		expect(attributesSpy).not.toHaveBeenCalled();
+		// Attributes are reconciled with the props once the tree commits:
+		// mismatches are corrected, missing attributes added and unclaimed
+		// ones removed.
+		expect(serializeHtml(scratch)).to.equal(
+			sortAttributes(
+				'<div><span different-value="b" new-value="c" same-value="foo">Test</span></div>'
+			)
+		);
+	});
+
+	it('should not rewrite matching attributes during hydration', () => {
+		scratch.innerHTML =
+			'<div><span class="foo" same-value="foo" aria-hidden="true" disabled>Test</span></div>';
+		let vnode = (
+			<div>
+				<span className="foo" same-value="foo" aria-hidden="true" disabled>
+					Test
+				</span>
+			</div>
+		);
+
+		clearLog();
+		hydrate(vnode, scratch);
 
 		expect(serializeHtml(scratch)).to.equal(
 			sortAttributes(
-				'<div><span before-hydrate="test" different-value="a" same-value="foo">Test</span></div>'
+				'<div><span aria-hidden="true" class="foo" disabled="" same-value="foo">Test</span></div>'
 			)
 		);
 		expect(getLog()).to.deep.equal([]);
+	});
+
+	it('should correct class and aria attributes that do not match props', () => {
+		// Simulates a stale SSR page (e.g. served from a CDN cache) whose
+		// markup was rendered by an older version of the app.
+		scratch.innerHTML =
+			'<div><button class="old-button" aria-expanded="false" aria-label="Open">Toggle</button></div>';
+		let vnode = (
+			<div>
+				<button className="new-button" aria-expanded="true" aria-label="Close">
+					Toggle
+				</button>
+			</div>
+		);
+
+		hydrate(vnode, scratch);
+
+		const button = scratch.querySelector('button');
+		expect(button.getAttribute('class')).to.equal('new-button');
+		expect(button.getAttribute('aria-expanded')).to.equal('true');
+		expect(button.getAttribute('aria-label')).to.equal('Close');
+		expect(serializeHtml(scratch)).to.equal(
+			sortAttributes(
+				'<div><button aria-expanded="true" aria-label="Close" class="new-button">Toggle</button></div>'
+			)
+		);
+	});
+
+	it('should not overwrite pre-filled or restored form state during hydration', () => {
+		scratch.innerHTML = '<div><input class="old" value="prefilled"></div>';
+
+		// Simulate the user typing (or the browser restoring a value) before
+		// hydration completes.
+		const input = /** @type {HTMLInputElement} */ (
+			scratch.querySelector('input')
+		);
+		input.value = 'user input';
+
+		hydrate(
+			<div>
+				<input className="new" value="prop value" />
+			</div>,
+			scratch
+		);
+
+		// Non-form-state attributes are corrected...
+		expect(input.getAttribute('class')).to.equal('new');
+		// ...but the live form state is never overwritten.
+		expect(input.value).to.equal('user input');
+	});
+
+	it('should keep attributes updatable after hydrating mismatched DOM', () => {
+		// The reported failure mode of stale SSR markup: the old class used
+		// to survive hydration and no later update could change it, because
+		// diffs compared against the vnode props rather than the live DOM.
+		scratch.innerHTML = '<div><button class="old">Toggle</button></div>';
+
+		let update;
+		class App extends Component {
+			constructor() {
+				super();
+				this.state = { cls: 'new' };
+				update = cls => this.setState({ cls });
+			}
+			render(props, state) {
+				return (
+					<div>
+						<button className={state.cls}>Toggle</button>
+					</div>
+				);
+			}
+		}
+
+		hydrate(<App />, scratch);
+
+		const button = scratch.querySelector('button');
+		expect(button.getAttribute('class')).to.equal('new');
+
+		update('updated');
+		rerender();
+		expect(button.getAttribute('class')).to.equal('updated');
 	});
 
 	it('should update class attribute via className prop', () => {
@@ -403,11 +503,9 @@ describe('hydrate()', () => {
 		);
 
 		hydrate(preactElement, scratch);
-		expect(attributesSpy).not.toHaveBeenCalled();
-		expect(scratch).to.have.property(
-			'innerHTML',
-			'<div><a foo="bar"></a></div>'
-		);
+		// Attributes present on the claimed DOM but not claimed by any prop
+		// are removed by the hydration correction.
+		expect(scratch).to.have.property('innerHTML', '<div><a></a></div>');
 	});
 
 	it('should attach event handlers', () => {

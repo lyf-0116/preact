@@ -142,6 +142,144 @@ export function setProperty(dom, name, value, oldValue, namespace) {
 }
 
 /**
+ * Normalize a prop name to the attribute name it reflects to, mirroring the
+ * normalization `setProperty` applies when writing. Used to compare props
+ * against the serialized attributes of DOM claimed during hydration, where
+ * HTML attribute names are lowercase and `className`/`htmlFor`/`defaultValue`
+ * style props show up under their reflected attribute name.
+ * @param {string} name The prop name
+ * @param {string} namespace Whether or not this DOM node is an SVG node or not
+ * @returns {string} The attribute name the prop reflects to
+ */
+function getReflectedAttrName(name, namespace) {
+	if (namespace == SVG_NAMESPACE) {
+		return name.replace(/xlink(H|:h)/, 'h').replace(/sName$/, 's');
+	}
+	if (name == 'className') return 'class';
+	if (name == 'htmlFor') return 'for';
+	if (name == 'defaultValue') return 'value';
+	if (name == 'defaultChecked') return 'checked';
+	// HTML content attributes serialize in lowercase.
+	return name.toLowerCase();
+}
+
+/**
+ * Check whether any prop of the vnode claims the given serialized attribute,
+ * so hydration correction doesn't remove attributes that a prop (possibly
+ * under a different name, e.g. `className` for `class`) still sets.
+ * @param {object} newProps The props of the claiming vnode
+ * @param {string} attrName The serialized attribute name
+ * @param {string} namespace Whether or not this DOM node is an SVG node or not
+ * @returns {boolean}
+ */
+function hasClaimingProp(newProps, attrName, namespace) {
+	if (attrName in newProps) return true;
+	for (let name in newProps) {
+		if (getReflectedAttrName(name, namespace) == attrName) return true;
+	}
+	return false;
+}
+
+/**
+ * Check whether the inline styles of a claimed element already match the
+ * style prop, so matching styles aren't rewritten during hydration
+ * correction.
+ * @param {import('../internal').PreactElement} dom The DOM node to check
+ * @param {string | object} value The style prop value
+ * @param {string} oldValue The serialized style attribute, if present
+ * @returns {boolean}
+ */
+function styleMatches(dom, value, oldValue) {
+	if (typeof value == 'string') {
+		return oldValue == value || dom.style.cssText == value;
+	}
+
+	let key,
+		length = 0;
+	for (key in value) {
+		length++;
+		if (
+			(key[0] == '-' ? dom.style.getPropertyValue(key) : dom.style[key]) !=
+			value[key]
+		) {
+			return false;
+		}
+	}
+	return length == dom.style.length;
+}
+
+/**
+ * Reconcile the attributes of an element claimed during hydration with the
+ * props of the vnode that claimed it. This runs after the whole tree has
+ * committed: correcting during the diff would race refs and layout effects,
+ * while deferring it past the commit would paint a frame with stale
+ * attributes.
+ *
+ * Form state (`value`/`checked`) is deliberately skipped: the DOM holds the
+ * live value, which may contain input from before hydration completed or
+ * state restored by the browser, and must not be overwritten. All other
+ * attributes are compared with the same normalization and removal semantics
+ * that `setProperty` writes with (class/className, style, booleans), so
+ * matching attributes are left untouched.
+ * @param {import('../internal').PreactElement} dom The claimed DOM element
+ * @param {object} newProps The props of the vnode that claimed it
+ * @param {object} oldProps The attributes read from `dom` when it was claimed
+ * @param {string} namespace Whether or not this DOM node is an SVG node or not
+ */
+export function correctHydratedProps(dom, newProps, oldProps, namespace) {
+	let name, attrName, value, oldValue;
+
+	// Remove attributes that no prop claims, mirroring the removal pass of a
+	// regular diff. `value`/`checked` are form state and stay untouched.
+	for (attrName in oldProps) {
+		if (
+			attrName != 'value' &&
+			attrName != 'checked' &&
+			!hasClaimingProp(newProps, attrName, namespace)
+		) {
+			setProperty(dom, attrName, NULL, oldProps[attrName], namespace);
+		}
+	}
+
+	for (name in newProps) {
+		value = newProps[name];
+		if (
+			name == 'children' ||
+			name == 'dangerouslySetInnerHTML' ||
+			name == 'value' ||
+			name == 'checked' ||
+			typeof value == 'function'
+		) {
+			continue;
+		}
+
+		attrName = getReflectedAttrName(name, namespace);
+		oldValue = oldProps[attrName];
+
+		if (value == NULL || (value === false && name[4] != '-')) {
+			// `setProperty` removes these, so only a serialized attribute
+			// that is still present needs correcting. aria-/data- stringify
+			// `false` instead and fall through to the string comparison.
+			if (oldValue != NULL) {
+				setProperty(dom, name, value, oldValue, namespace);
+			}
+		} else if (name == 'style') {
+			if (!styleMatches(dom, value, oldValue)) {
+				setProperty(dom, name, value, oldValue, namespace);
+			}
+		} else if (value === true && name[4] != '-') {
+			// Booleans only require the attribute to be present; a
+			// serialized `false` (e.g. `draggable="false"`) is corrected.
+			if (oldValue == NULL || oldValue == 'false') {
+				setProperty(dom, name, value, oldValue, namespace);
+			}
+		} else if (oldValue !== String(value)) {
+			setProperty(dom, name, value, oldValue, namespace);
+		}
+	}
+}
+
+/**
  * Create an event proxy function.
  * @param {string} name The prop name the handler is stored under.
  * @private

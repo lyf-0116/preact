@@ -21,7 +21,7 @@ import { Fragment } from '../create-element';
 import options from '../options';
 import { assign, removeNode, slice } from '../util';
 import { diffChildren } from './children';
-import { setProperty } from './props';
+import { correctHydratedProps, setProperty } from './props';
 
 /**
  * @typedef {import('../internal').ComponentType} ComponentType
@@ -475,6 +475,14 @@ function markAsForce(vnode) {
 }
 
 /**
+ * Elements claimed during hydration whose attributes still need to be
+ * reconciled with their props, as `[dom, props, oldProps, namespace]`
+ * quadruples. Flushed by `commitRoot` once the whole tree has committed.
+ * @type {any[]}
+ */
+const hydrationQueue = [];
+
+/**
  * @param {Array<Component>} commitQueue List of components
  * which have callbacks to invoke in commitRoot
  * @param {VNode} root
@@ -499,6 +507,20 @@ export function commitRoot(commitQueue, root, refQueue) {
 			options._catchError(e, c._vnode);
 		}
 	});
+
+	// Reconcile the attributes of elements claimed during hydration now
+	// that the whole tree has committed. Correcting during the diff would
+	// race refs and layout effects; deferring it past the commit would
+	// paint a frame with stale attributes.
+	for (let i = 0; i < hydrationQueue.length; i += 4) {
+		correctHydratedProps(
+			hydrationQueue[i],
+			hydrationQueue[i + 1],
+			hydrationQueue[i + 2],
+			hydrationQueue[i + 3]
+		);
+	}
+	hydrationQueue.length = 0;
 }
 
 /**
@@ -615,10 +637,12 @@ function diffElementNodes(
 				? NULL
 				: excessDomChildren && slice.call(parentDom.childNodes);
 
-		// If we are in a situation where we are not hydrating but are using
-		// existing DOM (e.g. replaceNode) we should read the existing DOM
-		// attributes to diff them
-		if (!isHydrating && excessDomChildren) {
+		// When claiming existing DOM (hydration, or e.g. replaceNode) we
+		// rebuild oldProps from the live attributes so they can be diffed
+		// against the new props. During hydration the old vnode's props are
+		// empty, so without this the claimed DOM is trusted blindly and
+		// mismatches could never be corrected by later diffs either.
+		if (excessDomChildren) {
 			// Keep this a plain loop: an arrow function here would capture
 			// `oldProps`, forcing V8 to context-allocate it and slowing down the
 			// hot `for (i in oldProps)` loop below for every element we diff.
@@ -627,6 +651,12 @@ function diffElementNodes(
 				value = dom.attributes[i];
 				oldProps[value.name] = value.value;
 			}
+
+			// During hydration, reconciling the attributes is deferred until
+			// the whole tree has committed (see commitRoot).
+			if (isHydrating) {
+				hydrationQueue.push(dom, newProps, oldProps, namespace);
+			}
 		}
 
 		for (i in oldProps) {
@@ -634,6 +664,7 @@ function diffElementNodes(
 			if (i == 'dangerouslySetInnerHTML') {
 				oldHtml = value;
 			} else if (
+				!isHydrating &&
 				i != 'children' &&
 				!(i in newProps) &&
 				!(i == 'value' && 'defaultValue' in newProps) &&
@@ -643,7 +674,10 @@ function diffElementNodes(
 			}
 		}
 
-		// During hydration, props are not diffed at all (including dangerouslySetInnerHTML)
+		// During hydration, props are not diffed here (including
+		// dangerouslySetInnerHTML); only event listeners are attached.
+		// Attribute mismatches are reconciled after the whole tree has
+		// committed (see commitRoot).
 		// @TODO we should warn in debug mode when props don't match here.
 		for (i in newProps) {
 			value = newProps[i];
