@@ -5,6 +5,63 @@ import options from '../options';
 // page gets its own Symbol so that stamps on shared event objects can never
 // collide across instances.
 let EVENT_DISPATCHED = Symbol();
+let EVENT_DISPATCH = Symbol();
+let EVENT_ANCESTORS = Symbol();
+
+/** @type {WeakMap<import('../internal').PreactElement, import('../internal').VNode>} */
+const domVNodes = new WeakMap();
+
+/** @type {WeakMap<Document, Set<string>>} */
+const portalEventNames = new WeakMap();
+
+/**
+ * Remember which vnode produced a DOM node so event proxies can walk the
+ * component tree when a portal puts the DOM ancestors somewhere else.
+ * @param {import('../internal').PreactElement} dom
+ * @param {import('../internal').VNode} vnode
+ */
+export function setVNode(dom, vnode) {
+	domVNodes.set(dom, vnode);
+}
+
+/**
+ * Ensure portal events reaching a host ancestor are dispatched even when no
+ * proxy in the portal subtree handles them.
+ * @param {import('../internal').VNode} portalVNode
+ */
+export function syncPortalEvents(portalVNode) {
+	const doc = portalVNode.props._parentDom.ownerDocument || document;
+	let names = portalEventNames.get(doc);
+	if (!names) portalEventNames.set(doc, (names = new Set()));
+
+	for (let vnode = portalVNode._parent; vnode; vnode = vnode._parent) {
+		for (let name in vnode.props) {
+			if (
+				name[0] == 'o' &&
+				name[1] == 'n' &&
+				typeof vnode.props[name] == 'function' &&
+				name == name.replace(CAPTURE_REGEX, '$1') &&
+				!names.has(name)
+			) {
+				names.add(name);
+				doc.addEventListener(
+					eventName(name),
+					e => {
+						if (!e[EVENT_ANCESTORS]) {
+							e[EVENT_ANCESTORS] = eventAncestors(e);
+						}
+					},
+					true
+				);
+				doc.addEventListener(
+					eventName(name),
+					e => dispatchEventAncestors(e, name),
+					false
+				);
+			}
+		}
+	}
+}
 
 function setStyle(style, key, value) {
 	if (value == NULL) value = '';
@@ -156,6 +213,16 @@ function createEventProxy(name) {
 		let eventHandler = this._listeners;
 		if (eventHandler) {
 			eventHandler = eventHandler[name];
+			let dispatch = e[EVENT_DISPATCH];
+			if (!dispatch) dispatch = e[EVENT_DISPATCH] = {};
+			let layer =
+				dispatch[name] ||
+				(dispatch[name] = {
+					dom: []
+				});
+
+			layer.dom.push(this);
+
 			if (e[EVENT_DISPATCHED] == NULL) {
 				e[EVENT_DISPATCHED] = eventClock++;
 
@@ -165,9 +232,66 @@ function createEventProxy(name) {
 			} else if (e[EVENT_DISPATCHED] < this._attached[name]) {
 				return;
 			}
+
 			return eventHandler(options.event ? options.event(e) : e);
 		}
 	};
+}
+
+/**
+ * Dispatch an event to vnode ancestors that were not on the DOM event path.
+ * This runs from a document listener after the DOM dispatch, so every handler
+ * that native bubbling can reach has already run.
+ * @param {import('../internal').PreactEvent} e
+ * @param {string} name
+ */
+function dispatchEventAncestors(e, name) {
+	let dispatch = e[EVENT_DISPATCH];
+	let dispatchedDoms = (dispatch && dispatch[name] && dispatch[name].dom) || [];
+	let ancestors = e[EVENT_ANCESTORS] || eventAncestors(e);
+	for (let i = 0; i < ancestors.length; i += 2) {
+		let vnode = ancestors[i];
+		let dom = ancestors[i + 1];
+		if (typeof vnode.type == 'function') continue;
+		if (
+			dom &&
+			dispatchedDoms.indexOf(dom) < 0 &&
+			dom._listeners &&
+			dom._listeners[name]
+		) {
+			eventProxies[name].call(dom, e);
+		}
+	}
+}
+
+/**
+ * Capture the host vnode ancestors and their DOM nodes at dispatch time.
+ * @param {import('../internal').PreactEvent} e
+ * @returns {any[]}
+ */
+function eventAncestors(e) {
+	let target = e.target;
+	while (target && !domVNodes.has(target)) {
+		target =
+			target.parentNode || (target.host && target.host.nodeType && target.host);
+	}
+
+	let vnode = target && domVNodes.get(target);
+	let ancestors = [];
+	for (vnode = vnode && vnode._parent; vnode; vnode = vnode._parent) {
+		ancestors.push(vnode, vnode._dom);
+	}
+	return ancestors;
+}
+
+/**
+ * Infer the DOM event name from a prop name.
+ * @param {string} name
+ */
+function eventName(name) {
+	name = name.slice(2);
+	if (name[0] < 'a') name = name.toLowerCase();
+	return name;
 }
 
 /** @type {Record<string, (e: Event) => any>} */

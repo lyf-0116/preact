@@ -21,7 +21,7 @@ import { Fragment } from '../create-element';
 import options from '../options';
 import { assign, removeNode, slice } from '../util';
 import { diffChildren } from './children';
-import { setProperty } from './props';
+import { setProperty, setVNode, syncPortalEvents } from './props';
 
 /**
  * @typedef {import('../internal').ComponentType} ComponentType
@@ -293,6 +293,7 @@ export function diff(
 			// doubles as the saved host insertion cursor while we render into
 			// the portal's container.
 			if (newProps._parentDom) {
+				syncPortalEvents(newVNode);
 				tmp = oldDom;
 				parentDom = newProps._parentDom;
 				// If we portal into a math or svg element we need
@@ -441,6 +442,7 @@ export function diff(
 			refQueue,
 			parentDom
 		);
+		setVNode(oldDom, newVNode);
 	}
 
 	if ((tmp = options.diffed)) tmp(newVNode);

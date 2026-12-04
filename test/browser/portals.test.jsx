@@ -42,6 +42,75 @@ describe('createPortal', () => {
 		root.parentNode.removeChild(root);
 	});
 
+	it('should bubble clicks through the component tree across portals', () => {
+		let root = document.createElement('div');
+		document.body.appendChild(root);
+
+		const onClick = vi.fn();
+		const calls = [];
+		function App() {
+			return (
+				<div onClick={e => (onClick(e), calls.push('host'))}>
+					{createPortal(
+						<div>
+							<button>Layer action</button>
+							<div onClick={() => calls.push('layer')}>
+								<button onClick={e => (onClick(e), calls.push('button'))}>
+									Close
+								</button>
+							</div>
+						</div>,
+						root
+					)}
+				</div>
+			);
+		}
+
+		render(<App />, scratch);
+		render(<App />, scratch);
+
+		const bareButton = root.querySelector('button');
+		bareButton.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+		expect(onClick).toHaveBeenCalledTimes(1);
+		calls.length = 0;
+		onClick.mockClear();
+
+		const button = root.querySelectorAll('button')[1];
+		button.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+
+		expect(calls).to.deep.equal(['button', 'layer', 'host']);
+		expect(onClick).toHaveBeenCalledTimes(2);
+
+		root.remove();
+	});
+
+	it('should bubble to the host after a portal handler unmounts the layer', () => {
+		let root = document.createElement('div');
+		document.body.appendChild(root);
+		const onClick = vi.fn();
+		const App = ({ open }) => (
+			<div onClick={onClick}>
+				{open &&
+					createPortal(
+						<button onClick={() => render(<App open={false} />, scratch)}>
+							Close
+						</button>,
+						root
+					)}
+			</div>
+		);
+
+		render(<App open />, scratch);
+		root
+			.querySelector('button')
+			.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+
+		expect(onClick).toHaveBeenCalledOnce();
+		expect(root.innerHTML).to.equal('');
+
+		root.remove();
+	});
+
 	it('should insert the portal', () => {
 		/** @type {() => void} */
 		let setFalse;
