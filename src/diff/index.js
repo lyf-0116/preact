@@ -732,6 +732,20 @@ function diffElementNodes(
 }
 
 /**
+ * Whether a ref still stores the value owned by this vnode. Object refs and
+ * callback refs with a `current` field may point at either the host node or
+ * a class component instance. A ref that has moved to another owner must not
+ * be cleared from this vnode's teardown path.
+ * @param {any} ref
+ * @param {VNode} vnode
+ * @returns {boolean}
+ */
+function refIsAttached(ref, vnode) {
+	const current = ref && ref.current;
+	return !current || current === vnode._dom || current === vnode._component;
+}
+
+/**
  * Invoke or update a ref, depending on whether it is a function or object ref.
  * @param {Ref<any>} ref
  * @param {any} value The element or component to attach, or `null` to detach
@@ -771,7 +785,7 @@ export function unmount(vnode, parentVNode, skipRemove) {
 	let r, end, nodes;
 	if (options.unmount) options.unmount(vnode);
 
-	if ((r = vnode.ref) && (!r.current || r.current == vnode._dom)) {
+	if ((r = vnode.ref) && refIsAttached(r, vnode)) {
 		applyRef(r, NULL, parentVNode, vnode);
 	}
 

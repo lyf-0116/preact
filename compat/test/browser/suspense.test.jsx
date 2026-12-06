@@ -3318,6 +3318,71 @@ describe('suspense', () => {
 		]);
 	});
 
+	it('should keep a class chart instance and reconnect its effect after parking', async () => {
+		const [Suspender, suspend] = createSuspender(() => <p>content</p>);
+		const chartRef = createRef();
+		const canvasRef = createRef();
+		const lifecycle = [];
+		let resizeCount = 0;
+
+		function ChartSurface() {
+			useLayoutEffect(() => {
+				const canvas = canvasRef.current;
+				const onResize = () => {
+					resizeCount++;
+				};
+				canvas.addEventListener('chart-resize', onResize);
+				lifecycle.push('bind');
+				return () => {
+					canvas.removeEventListener('chart-resize', onResize);
+					lifecycle.push('cleanup');
+				};
+			}, []);
+			return <canvas ref={canvasRef} width="10" height="10" />;
+		}
+
+		class Chart extends Component {
+			render() {
+				return <ChartSurface />;
+			}
+		}
+
+		render(
+			<Suspense fallback={<div>fallback</div>}>
+				<Chart ref={chartRef} />
+				<Suspender />
+			</Suspense>,
+			scratch
+		);
+
+		const chart = chartRef.current;
+		const canvas = canvasRef.current;
+		expect(chart).to.be.instanceOf(Chart);
+		expect(canvas).to.equal(scratch.querySelector('canvas'));
+		canvas.dispatchEvent(new Event('chart-resize'));
+		expect(resizeCount).to.equal(1);
+		expect(lifecycle).to.deep.equal(['bind']);
+
+		const [resolve] = suspend();
+		rerender();
+		expect(scratch.innerHTML).to.equal('<div>fallback</div>');
+		expect(canvasRef.current).to.equal(null);
+		expect(chartRef.current).to.equal(chart);
+		expect(lifecycle).to.deep.equal(['bind', 'cleanup']);
+
+		return resolve(() => <p>resolved</p>).then(() => {
+			rerender();
+			expect(scratch.innerHTML).to.equal(
+				'<canvas width="10" height="10"></canvas><p>resolved</p>'
+			);
+			expect(chartRef.current).to.equal(chart);
+			expect(canvasRef.current).to.equal(canvas);
+			expect(lifecycle).to.deep.equal(['bind', 'cleanup', 'bind']);
+			canvas.dispatchEvent(new Event('chart-resize'));
+			expect(resizeCount).to.equal(2);
+		});
+	});
+
 	it('should unmount a parked subtree when the boundary unmounts', () => {
 		const [Suspender, suspend] = createSuspender(() => <p>content</p>);
 		const log = [];

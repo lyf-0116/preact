@@ -1,6 +1,11 @@
 import { setupRerender } from 'preact/test-utils';
 import { setupScratch, teardown } from '../../../test/_util/helpers';
-import React, { createElement, Component, createRef } from 'preact/compat';
+import React, {
+	createElement,
+	Component,
+	createRef,
+	useState
+} from 'preact/compat';
 import { vi } from 'vitest';
 
 describe('components', () => {
@@ -100,6 +105,44 @@ describe('components', () => {
 
 		React.render(<ul />, scratch);
 		expect(log).to.deep.equal(['ref a', 'ref b', 'cleanup a', 'cleanup b']);
+	});
+
+	it('should clear an object ref to a class child when a drawer unmounts it', () => {
+		const chartRef = createRef();
+		let setOpen;
+
+		class Chart extends Component {
+			canvasRef = createRef();
+
+			render() {
+				return <canvas ref={this.canvasRef} width="12" height="8" />;
+			}
+		}
+
+		function Drawer() {
+			const [open, set] = useState(true);
+			setOpen = set;
+			return open ? <Chart ref={chartRef} /> : null;
+		}
+
+		React.render(<Drawer />, scratch);
+		const firstChart = chartRef.current;
+		expect(firstChart).to.be.instanceOf(Chart);
+		expect(firstChart.canvasRef.current).to.equal(
+			scratch.querySelector('canvas')
+		);
+
+		setOpen(false);
+		rerender();
+		expect(chartRef.current).to.equal(null);
+
+		setOpen(true);
+		rerender();
+		expect(chartRef.current).to.not.equal(firstChart);
+		expect(chartRef.current).to.be.instanceOf(Chart);
+		expect(chartRef.current.canvasRef.current).to.equal(
+			scratch.querySelector('canvas')
+		);
 	});
 
 	describe('UNSAFE_* lifecycle methods', () => {
